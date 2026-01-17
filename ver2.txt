@@ -1,0 +1,5 @@
+Good job with ver1.. We will not take this next step. Using same design and UI i would you think of a way to implement a way so the video game developers can build dynamically build rules, the type of discounts, messaging so on and so forth without making it detereminsitic from program.. 
+
+Create a new git branch vgame-ver2
+
+If possible see what other great video gram, space level ui.. animation, images, ar/vr feel you can bring to this tool. 
