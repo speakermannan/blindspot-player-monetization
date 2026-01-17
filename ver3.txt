@@ -1,0 +1,178 @@
+You are my senior engineer working inside an existing repo.
+
+CRITICAL UI CONSTRAINT (DO NOT VIOLATE):
+- DO NOT change the app’s UI layout, styling, components, or look-and-feel.
+- Assume the user has already locked the UI design.
+- Only make the minimal UI changes required to expose new functionality (e.g., adding a single toggle or showing extra columns), and only if absolutely necessary.
+- Prefer NO UI changes at all. Keep app.py structure and visual design the same.
+
+Goal:
+Upgrade the existing “Mini Agent” prototype to improve Blind Spot #1 (Decision Ownership) by adding additional decision signals:
+- Time/day-of-week effects
+- Holiday vs non-holiday (simple boolean flag)
+- Region at safe granularity (country/province, NOT ZIP/postal)
+- Optional social/network signal (friends purchases)
+- Major in-game event flag (event_active) – do not scrape real-world events
+
+We must avoid bias/creepy factors:
+- DO NOT use ZIP/postal code.
+- DO NOT use age or birthday.
+- If any sensitive demographic-like field exists, it must NOT directly determine discount eligibility.
+- Location may only affect timing/currency formatting or payment UX suggestions, not “who gets discounts.”
+
+Tech constraints:
+- Python + Streamlit + pandas
+- Local-only, no external APIs, no databases
+- Keep the existing design and architecture used so far.
+
+====================================================
+1) FIRST: INSPECT THE CURRENT CODEBASE
+====================================================
+Before writing code:
+- Read the existing files (app.py, synthetic_data.py, decision_engine.py, etc.)
+- Preserve naming conventions, style, and current architecture.
+- Do NOT refactor or rearrange UI code.
+
+====================================================
+2) DATA SCHEMA UPDATE (SYNTHETIC)
+====================================================
+Update synthetic data generation to include these new columns (keep old columns too):
+
+REQUIRED existing columns:
+- player_id (string)
+- last_purchase_days_ago (int)
+- total_spend (float)
+- sessions_last_7_days (int)
+
+NEW safe columns to add:
+- country (string) e.g., "CA", "US", "UK"
+- province_or_state (string) e.g., "ON", "CA", "TX" (safe granularity)
+- local_hour (int 0-23)  # simulated local time for the player
+- day_of_week (int 0-6)  # 0=Mon ... 6=Sun
+- is_weekend (bool)
+- is_holiday (bool)      # simple simulated flag
+- event_active (bool)    # in-game event is running
+- friends_purchased_last_7_days (int)  # social proof signal, can be 0-5
+
+Notes:
+- These should be generated realistically (not uniform random):
+  - weekends should correlate with higher sessions
+  - event_active should correlate with higher sessions and sometimes higher spend
+  - friends_purchased_last_7_days should correlate slightly with purchase likelihood
+
+Output:
+- Continue to produce a sample.csv (or scenario files if already present) that includes all columns.
+
+====================================================
+3) DECISION ENGINE UPDATE (BLIND SPOT 1)
+====================================================
+Keep “ONE decision per player” with priority order (stop after first match).
+
+Maintain existing decisions and add timing/format enhancements:
+Decisions to produce:
+1) "Premium bundle, no discount"
+2) "Offer 10% discount"
+3) "Winback message + small bonus (no discount)"
+4) "No action"
+
+Priority rules (must be in this order):
+
+Rule 1 — Premium Protection (highest priority)
+IF total_spend is in the top 5% of all players
+THEN:
+- decision = "Premium bundle, no discount"
+- confidence = High
+- risk_level = Low
+- explanation must mention protecting high-value players from discounting.
+
+Rule 2 — Reactivation Discount (with time/calendar modifiers)
+Base eligibility:
+IF last_purchase_days_ago >= 14 AND sessions_last_7_days >= 3
+THEN:
+- decision = "Offer 10% discount"
+- confidence:
+  - High if last_purchase_days_ago >= 21 AND sessions_last_7_days >= 5
+  - Medium otherwise
+- risk_level = Low
+- explanation must mention “active but hasn’t purchased recently.”
+
+But add a SAFE timing suggestion (not changing the discount eligibility based on location):
+- Add a field to output called recommended_send_time:
+  - If is_weekend or local_hour in [18..22], recommend "Send now"
+  - Else recommend "Send at 7–10pm local time" (next best window)
+This recommended_send_time is part of the explanation/audit, not a UI redesign.
+
+Rule 3 — Winback Nudge (with event awareness)
+IF last_purchase_days_ago >= 45 AND sessions_last_7_days IN {1,2}
+THEN:
+- decision = "Winback message + small bonus (no discount)"
+- confidence = Medium
+- risk_level = Medium
+- If event_active is True, explanation should mention using the event as a reason to return.
+
+Rule 4 — No Action
+ELSE:
+- decision = "No action"
+- confidence = Low
+- risk_level = Low
+- explanation should be short.
+
+====================================================
+4) FAIRNESS / BIAS GUARDRAILS (MUST ADD)
+====================================================
+Implement guardrails in code:
+
+- The decision eligibility for discounts MUST NOT depend on:
+  - country
+  - province_or_state
+  - any location granularity
+  - any age/birthday fields (do not add age fields)
+- Location fields can be used only for:
+  - formatting (currency suggestions if any)
+  - recommended_send_time logic (based on local_hour, not region)
+- Add an internal check/test that asserts:
+  “Offer 10% discount” rule triggers do not use country/province in conditionals.
+  If found, raise an error.
+
+====================================================
+5) OUTPUT AND AUDIT LOG (ACCOUNTABILITY)
+====================================================
+Keep your existing audit logging design. Extend it minimally:
+- Add counts by decision
+- Add counts by confidence
+- Add rules_version = "v2"
+- Add that this is "Shadow Mode"
+
+For each player row in results, add these columns (do not redesign UI layout; just additional table columns are fine):
+- decision
+- confidence
+- risk_level
+- explanation
+- recommended_send_time  (new)
+
+====================================================
+6) DO NOT CHANGE UI LOOK & FEEL
+====================================================
+- Do not change fonts, colors, spacing, layout, component order.
+- Do not add charts.
+- Only add new columns to displayed results if the UI already shows a dataframe.
+- If there is a strict UI constraint, prefer changes only in backend files.
+
+====================================================
+7) DELIVERABLES
+====================================================
+After changes:
+- Ensure the app runs end-to-end
+- Update sample.csv (or synthetic generator) so it includes new fields
+- Update README with a short note on new fields and new rules_version v2
+- Provide a short “How to verify” checklist:
+  - run app
+  - generate data
+  - run engine
+  - see new columns
+  - audit_log updated
+
+Proceed now.
+ 
+
+Create a new git branch vgame-ver3

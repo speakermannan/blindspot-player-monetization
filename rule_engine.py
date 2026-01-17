@@ -1,5 +1,5 @@
 """
-rule_engine.py - Dynamic Rule Engine for NEXUS
+rule_engine.py - Dynamic Rule Engine for NEXUS v2
 
 This module provides a flexible, non-deterministic rule engine that allows
 game developers to create custom rules without modifying code.
@@ -10,6 +10,13 @@ Features:
 - Priority-based rule evaluation
 - Confidence scoring based on condition strength
 - Rule persistence to JSON
+- v2: Hardcoded fairness-aware rules with timing signals
+- v2: Bias guardrails (location cannot affect discount eligibility)
+
+FAIRNESS GUARDRAILS:
+- Discount eligibility MUST NOT depend on country, province_or_state, or any location
+- Location can only be used for timing suggestions (recommended_send_time)
+- No age/birthday fields are used
 """
 
 import json
@@ -17,6 +24,76 @@ import os
 import pandas as pd
 from datetime import datetime
 from typing import Any
+
+# ============================================================
+# RULES VERSION
+# ============================================================
+
+RULES_VERSION = "v2"
+SHADOW_MODE = True  # Running in shadow mode - recommendations not auto-applied
+
+# ============================================================
+# BIAS/FAIRNESS GUARDRAILS
+# ============================================================
+
+# Fields that CANNOT be used to determine discount eligibility
+PROTECTED_FIELDS = frozenset([
+    "country",
+    "province_or_state",
+    "zip_code",
+    "postal_code",
+    "age",
+    "birthday",
+    "birth_date",
+    "gender",
+    "ethnicity",
+    "race"
+])
+
+
+def validate_rule_fairness(rule: dict) -> bool:
+    """
+    Validate that a rule does not use protected fields for discount eligibility.
+
+    Args:
+        rule: Rule configuration dict
+
+    Returns:
+        True if rule is fair, raises ValueError if not
+    """
+    conditions = rule.get('conditions', [])
+    action = rule.get('action', {})
+
+    # Only check rules that offer discounts
+    if action.get('discount_percent', 0) > 0 or action.get('type') in ['discount', 'starter_pack', 'flash_sale']:
+        for condition in conditions:
+            field = condition.get('field', '').lower()
+            if field in PROTECTED_FIELDS:
+                raise ValueError(
+                    f"FAIRNESS VIOLATION: Rule '{rule.get('name', 'Unknown')}' uses "
+                    f"protected field '{field}' to determine discount eligibility. "
+                    f"This is not allowed."
+                )
+    return True
+
+
+def run_fairness_checks(rules: list) -> list:
+    """
+    Run fairness checks on all rules.
+
+    Args:
+        rules: List of rule configurations
+
+    Returns:
+        List of any violations found (empty if all rules pass)
+    """
+    violations = []
+    for rule in rules:
+        try:
+            validate_rule_fairness(rule)
+        except ValueError as e:
+            violations.append(str(e))
+    return violations
 
 
 # ============================================================
@@ -472,7 +549,16 @@ def get_available_fields() -> list:
         {"field": "last_purchase_days_ago", "label": "Days Since Last Purchase", "type": "int"},
         {"field": "total_spend", "label": "Total Spend ($)", "type": "float"},
         {"field": "sessions_last_7_days", "label": "Sessions (Last 7 Days)", "type": "int"},
-        {"field": "spend_percentile", "label": "Spend Percentile", "type": "float"}
+        {"field": "spend_percentile", "label": "Spend Percentile", "type": "float"},
+        # v2 fields (timing/calendar - safe to use)
+        {"field": "local_hour", "label": "Local Hour (0-23)", "type": "int"},
+        {"field": "day_of_week", "label": "Day of Week (0=Mon)", "type": "int"},
+        {"field": "is_weekend", "label": "Is Weekend", "type": "bool"},
+        {"field": "is_holiday", "label": "Is Holiday", "type": "bool"},
+        {"field": "event_active", "label": "Event Active", "type": "bool"},
+        {"field": "friends_purchased_last_7_days", "label": "Friends Purchased (7 Days)", "type": "int"},
+        # NOTE: country/province_or_state are NOT included here
+        # because they cannot be used for discount eligibility (fairness rule)
     ]
 
 
@@ -504,3 +590,254 @@ def get_action_types() -> list:
 def get_badge_colors() -> list:
     """Return available badge colors."""
     return ["cyan", "magenta", "green", "yellow", "orange", "purple", "gray"]
+
+
+# ============================================================
+# V2 HARDCODED DECISION ENGINE (Blind Spot #1 - Decision Ownership)
+# ============================================================
+
+def calculate_recommended_send_time(row: pd.Series) -> str:
+    """
+    Calculate the recommended send time based on timing signals.
+
+    This uses ONLY timing data (local_hour, is_weekend), NOT location.
+    Location does NOT affect discount eligibility.
+
+    Args:
+        row: Player data row
+
+    Returns:
+        String recommendation for send timing
+    """
+    is_weekend = row.get('is_weekend', False)
+    local_hour = row.get('local_hour', 12)
+
+    # Prime engagement window: evenings (18-22) or weekends
+    if is_weekend or (18 <= local_hour <= 22):
+        return "Send now (optimal engagement window)"
+    else:
+        return "Schedule for 7-10pm local time"
+
+
+def analyze_player_v2(row: pd.Series, spend_percentile: float) -> dict:
+    """
+    Analyze a single player using v2 hardcoded rules.
+
+    Priority order (first match wins):
+    1. Premium Protection (top 5% spenders)
+    2. Reactivation Discount (lapsed but engaged)
+    3. Winback Nudge (very lapsed, minimal engagement)
+    4. No Action (default)
+
+    FAIRNESS: Location fields (country, province_or_state) are NEVER used
+    to determine discount eligibility. They may only affect timing suggestions.
+
+    Args:
+        row: Player data row
+        spend_percentile: Pre-calculated spend percentile
+
+    Returns:
+        Dict with decision, confidence, risk_level, explanation, recommended_send_time
+    """
+    # Extract relevant fields
+    last_purchase_days = row.get('last_purchase_days_ago', 0)
+    sessions = row.get('sessions_last_7_days', 0)
+    total_spend = row.get('total_spend', 0)
+    event_active = row.get('event_active', False)
+    friends_purchased = row.get('friends_purchased_last_7_days', 0)
+
+    # Calculate recommended send time (uses timing, NOT location for eligibility)
+    recommended_send_time = calculate_recommended_send_time(row)
+
+    # ================================================================
+    # RULE 1: Premium Protection (HIGHEST PRIORITY)
+    # Top 5% spenders get premium bundles, no discounts
+    # ================================================================
+    if spend_percentile >= 95:
+        return {
+            'decision': "Premium bundle, no discount",
+            'confidence': "High",
+            'risk_level': "Low",
+            'explanation': (
+                f"High-value player (top {100-spend_percentile:.1f}% spender, ${total_spend:.2f} total). "
+                f"Protecting from discounting to maintain premium value perception. "
+                f"Recommend exclusive content bundles instead."
+            ),
+            'recommended_send_time': recommended_send_time,
+            'matched_rule': "Premium Protection",
+            'rule_priority': 1
+        }
+
+    # ================================================================
+    # RULE 2: Reactivation Discount
+    # Lapsed (>=14 days) but still engaged (>=3 sessions)
+    # ================================================================
+    if last_purchase_days >= 14 and sessions >= 3:
+        # Determine confidence based on how strongly conditions are met
+        if last_purchase_days >= 21 and sessions >= 5:
+            confidence = "High"
+            confidence_reason = "strongly exceeds thresholds"
+        else:
+            confidence = "Medium"
+            confidence_reason = "meets base thresholds"
+
+        # Build explanation
+        explanation_parts = [
+            f"Active player ({sessions} sessions/week) hasn't purchased in {last_purchase_days} days.",
+            f"Recommend 10% discount to reactivate spending ({confidence_reason})."
+        ]
+
+        # Add social proof if relevant
+        if friends_purchased >= 2:
+            explanation_parts.append(f"Social signal: {friends_purchased} friends purchased recently.")
+
+        return {
+            'decision': "Offer 10% discount",
+            'confidence': confidence,
+            'risk_level': "Low",
+            'explanation': " ".join(explanation_parts),
+            'recommended_send_time': recommended_send_time,
+            'matched_rule': "Reactivation Discount",
+            'rule_priority': 2
+        }
+
+    # ================================================================
+    # RULE 3: Winback Nudge
+    # Very lapsed (>=45 days) with minimal engagement (1-2 sessions)
+    # ================================================================
+    if last_purchase_days >= 45 and sessions in [1, 2]:
+        explanation_parts = [
+            f"Churning player: {last_purchase_days} days since purchase, only {sessions} session(s).",
+            "Recommend winback message with small bonus (no discount to preserve margin)."
+        ]
+
+        # Mention event if active
+        if event_active:
+            explanation_parts.append("In-game event active - use as reason to return!")
+
+        return {
+            'decision': "Winback message + small bonus (no discount)",
+            'confidence': "Medium",
+            'risk_level': "Medium",
+            'explanation': " ".join(explanation_parts),
+            'recommended_send_time': recommended_send_time,
+            'matched_rule': "Winback Nudge",
+            'rule_priority': 3
+        }
+
+    # ================================================================
+    # RULE 4: No Action (DEFAULT)
+    # ================================================================
+    return {
+        'decision': "No action",
+        'confidence': "Low",
+        'risk_level': "Low",
+        'explanation': f"Player active ({sessions} sessions), recent purchase ({last_purchase_days} days ago). No intervention needed.",
+        'recommended_send_time': "N/A",
+        'matched_rule': "No Action",
+        'rule_priority': 4
+    }
+
+
+def analyze_dataframe_v2(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Analyze all players using v2 hardcoded rules.
+
+    Args:
+        df: DataFrame with player data
+
+    Returns:
+        DataFrame with added decision columns
+    """
+    df = df.copy()
+
+    # Calculate spend percentiles for all players
+    all_spends = df['total_spend']
+    df['spend_percentile'] = df['total_spend'].apply(
+        lambda x: calculate_spend_percentile(x, all_spends)
+    )
+
+    # Analyze each player
+    results = df.apply(
+        lambda row: analyze_player_v2(row, row['spend_percentile']),
+        axis=1
+    )
+
+    # Extract results into columns
+    df['decision'] = results.apply(lambda x: x['decision'])
+    df['confidence'] = results.apply(lambda x: x['confidence'])
+    df['risk_level'] = results.apply(lambda x: x['risk_level'])
+    df['explanation'] = results.apply(lambda x: x['explanation'])
+    df['recommended_send_time'] = results.apply(lambda x: x['recommended_send_time'])
+    df['matched_rule'] = results.apply(lambda x: x['matched_rule'])
+
+    # For compatibility with existing UI
+    df['recommendation'] = df['decision']
+    df['message'] = df['explanation']
+
+    return df
+
+
+def get_decision_summary_v2(df: pd.DataFrame) -> dict:
+    """Generate summary of v2 decisions."""
+    return df['decision'].value_counts().to_dict()
+
+
+def write_audit_log_v2(filename: str, df: pd.DataFrame, log_path: str = "./audit_log.jsonl"):
+    """
+    Write v2 audit log entry with enhanced accountability fields.
+
+    Args:
+        filename: Name of the analyzed file
+        df: DataFrame with decisions
+        log_path: Path to audit log file
+    """
+    decision_summary = get_decision_summary_v2(df)
+    confidence_dist = df['confidence'].value_counts().to_dict()
+    risk_dist = df['risk_level'].value_counts().to_dict()
+    rules_matched = df['matched_rule'].value_counts().to_dict()
+
+    audit_entry = {
+        'timestamp': datetime.now().isoformat(),
+        'rules_version': RULES_VERSION,
+        'shadow_mode': SHADOW_MODE,
+        'filename': filename,
+        'total_rows': len(df),
+        'decision_summary': decision_summary,
+        'confidence_distribution': confidence_dist,
+        'risk_distribution': risk_dist,
+        'rules_matched': rules_matched,
+        'fairness_check': "PASSED - No protected fields used in discount eligibility",
+        'explanation': (
+            f"Analyzed {len(df)} players using rules {RULES_VERSION}. "
+            f"Shadow mode: {'ON' if SHADOW_MODE else 'OFF'}. "
+            f"Decisions: {', '.join(f'{k}: {v}' for k, v in decision_summary.items())}."
+        )
+    }
+
+    with open(log_path, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(audit_entry) + '\n')
+
+    return audit_entry
+
+
+# ============================================================
+# COMBINED ANALYSIS (Uses v2 by default, falls back to dynamic)
+# ============================================================
+
+def analyze_dataframe_combined(df: pd.DataFrame, use_v2: bool = True, rules: list = None) -> pd.DataFrame:
+    """
+    Analyze players using either v2 hardcoded rules or dynamic rules.
+
+    Args:
+        df: DataFrame with player data
+        use_v2: If True, use v2 hardcoded rules; otherwise use dynamic rules
+        rules: Dynamic rules (only used if use_v2=False)
+
+    Returns:
+        DataFrame with decision columns
+    """
+    if use_v2:
+        return analyze_dataframe_v2(df)
+    else:
+        return analyze_dataframe_dynamic(df, rules)

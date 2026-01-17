@@ -18,7 +18,10 @@ from rule_engine import (
     analyze_dataframe_dynamic, write_audit_log_dynamic,
     get_recommendation_summary_dynamic, create_new_rule,
     get_available_fields, get_available_operators,
-    get_action_types, get_badge_colors, DEFAULT_RULES
+    get_action_types, get_badge_colors, DEFAULT_RULES,
+    # v2 imports
+    analyze_dataframe_v2, write_audit_log_v2, get_decision_summary_v2,
+    RULES_VERSION, SHADOW_MODE
 )
 
 # ============================================================
@@ -806,14 +809,16 @@ def validate_csv(df: pd.DataFrame) -> tuple[bool, str]:
 
 def display_summary_metrics(df: pd.DataFrame):
     """Display summary metrics."""
-    summary = get_recommendation_summary_dynamic(df)
     cols = st.columns(4)
+
+    # v2: Use 'decision' column (with fallback to 'recommendation' for compatibility)
+    decision_col = 'decision' if 'decision' in df.columns else 'recommendation'
 
     metrics = [
         (len(df), "Total Players", "cyan"),
-        (sum(1 for r in df['recommendation'] if 'Discount' in r or 'discount' in r), "Discount Offers", "cyan"),
-        (sum(1 for r in df['recommendation'] if 'Premium' in r or 'VIP' in r), "Premium/VIP", "magenta"),
-        (sum(1 for r in df['recommendation'] if r == 'No Action'), "No Action", "gray")
+        (sum(1 for r in df[decision_col] if 'discount' in r.lower()), "Discount Offers", "cyan"),
+        (sum(1 for r in df[decision_col] if 'premium' in r.lower() or 'vip' in r.lower()), "Premium/VIP", "magenta"),
+        (sum(1 for r in df[decision_col] if 'no action' in r.lower()), "No Action", "gray")
     ]
 
     for col, (value, label, color) in zip(cols, metrics):
@@ -1097,22 +1102,20 @@ def main():
             render_scanner_line()
             render_hud_header(3, "Execute Analysis")
 
-            # Load current rules
-            rules = st.session_state.get('rules', load_rules())
-            active_rules = [r for r in rules if r.get('enabled', True)]
-
+            # v2: Use hardcoded rules by default with fairness guardrails
             st.markdown(f"""
             <div class="info-panel">
-                <p>Analysis will use <strong>{len(active_rules)}</strong> active rules.</p>
+                <p>Analysis engine: <strong>Rules {RULES_VERSION}</strong> | Shadow Mode: <strong>{'ON' if SHADOW_MODE else 'OFF'}</strong></p>
             </div>
             """, unsafe_allow_html=True)
 
             col1, col2, col3 = st.columns([1, 2, 1])
             with col2:
                 if st.button("⚡ INITIATE ANALYSIS", type="primary", use_container_width=True):
-                    with st.spinner("🔄 Processing with dynamic rules..."):
-                        results_df = analyze_dataframe_dynamic(df, rules)
-                        audit = write_audit_log_dynamic(uploaded_file.name, results_df, rules)
+                    with st.spinner("🔄 Processing with v2 rules..."):
+                        # Use v2 analysis with fairness guardrails
+                        results_df = analyze_dataframe_v2(df)
+                        audit = write_audit_log_v2(uploaded_file.name, results_df)
 
                     st.session_state['results'] = results_df
                     st.session_state['audit'] = audit
@@ -1126,9 +1129,9 @@ def main():
 
                 st.markdown("<br>", unsafe_allow_html=True)
 
-                # Results table
-                display_cols = ['player_id', 'matched_rule', 'recommendation', 'discount_percent',
-                               'confidence', 'message']
+                # Results table - v2: added risk_level and recommended_send_time
+                display_cols = ['player_id', 'matched_rule', 'decision', 'confidence',
+                               'risk_level', 'recommended_send_time', 'explanation']
 
                 st.markdown("### 📊 Recommendations")
                 st.dataframe(
@@ -1137,11 +1140,12 @@ def main():
                     hide_index=True,
                     column_config={
                         "player_id": "Player",
-                        "matched_rule": "Rule Matched",
-                        "recommendation": "Action",
-                        "discount_percent": st.column_config.NumberColumn("Discount %", format="%d%%"),
+                        "matched_rule": "Rule",
+                        "decision": "Decision",
                         "confidence": "Confidence",
-                        "message": st.column_config.TextColumn("Message", width="large")
+                        "risk_level": "Risk",
+                        "recommended_send_time": st.column_config.TextColumn("Send Time", width="medium"),
+                        "explanation": st.column_config.TextColumn("Explanation", width="large")
                     }
                 )
 
@@ -1152,7 +1156,7 @@ def main():
                     st.download_button(
                         "📥 EXPORT RESULTS",
                         data=csv_out,
-                        file_name="nexus_recommendations.csv",
+                        file_name="nexus_recommendations_v2.csv",
                         mime="text/csv",
                         use_container_width=True
                     )
