@@ -1,0 +1,5 @@
+The implementation works. I need you to think independently as a top notch designer, developer, video game player used to really high quality graphical ui. 
+
+Create a new git branch called "vgame-ver1" 
+
+and use your creativity to redo the ui so it gives enterprise feel and video game vibe. Dont stop at anything else. if you need to use new technology, colors, logo, look and feel please do it

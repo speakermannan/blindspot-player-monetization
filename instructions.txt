@@ -1,0 +1,45 @@
+You are my senior developer. Build a tiny MVP called "Mini Agent" using Python + Streamlit.
+
+Goal:
+- User uploads a CSV
+- App shows preview
+- App computes simple features
+- App outputs: Recommendation, Why, Confidence
+- App writes an audit log entry to ./audit_log.jsonl
+
+Constraints:
+- Assume beginner user. Keep code simple and heavily commented.
+- No external APIs. No database. Local files only.
+- Must include a sample CSV and clear run instructions.
+
+Deliverables (create these files):
+1) app.py  (Streamlit UI)
+2) agent_logic.py (the "brain": rules + confidence scoring)
+3) data_schema.md (required columns + example)
+4) sample.csv
+5) requirements.txt
+6) README.md with step-by-step run instructions and troubleshooting
+
+CSV required columns:
+- player_id (string)
+- last_purchase_days_ago (int)
+- total_spend (float)
+- sessions_last_7_days (int)
+
+Decision rules (v0):
+- If last_purchase_days_ago >= 14 AND sessions_last_7_days >= 3 => recommend "Offer 10% discount"
+- If total_spend in top 5% => recommend "Premium bundle, no discount"
+- Otherwise => "No action"
+
+Confidence:
+- High if rule matches strongly (e.g., last_purchase_days_ago >= 21 and sessions >= 5)
+- Medium if barely matches
+- Low otherwise
+
+Audit log:
+- timestamp, filename, total_rows, recommendation summary, confidence, explanation
+
+After generating files, tell me exactly:
+- what commands to run
+- how to verify it works
+- what the next 2 upgrades should be
